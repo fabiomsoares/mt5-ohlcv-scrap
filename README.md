@@ -1,12 +1,17 @@
-# mt5-ohlcv-scrap
-A simple scraping tool from MT5 to whatever destination
+# OHLCV exporters
 
-Scrapes OHLCV bars from a running MetaTrader 5 terminal, saves them as headerless
-UTF-16 CSV files (MT5 export format) and uploads them over SFTP. SFTP is the first
-supported destination.
+This repository collects OHLCV data from MetaTrader 5 and eToro and uploads it
+over SFTP:
+
+- **eToro:** downloads candles from the read-only public API and merges them
+  into one Parquet file per symbol and timeframe on the SFTP server.
+- **MT5:** scrapes bars from a running terminal, saves headerless UTF-16 CSV
+  files (MT5 export format), and uploads them over SFTP.
 
 ## Files
 - `mt5_ohlcv_exporter.py` – the script
+- `etoro_ohlcv_exporter.py` – eToro Parquet exporter
+- `requirements-etoro.txt` – eToro dependencies (native Python)
 - `requirements.txt` – runtime dependencies (Wine/Windows Python)
 - `requirements-dev.txt` – test dependencies (native `python3`)
 - `run.sh.example` – Linux launcher template
@@ -14,7 +19,63 @@ supported destination.
 - `tests/` – mocked tests
 - `.env.example` – list of supported environment variables
 
-## Requirements
+## eToro exporter
+
+Use Python 3.10 or later on Linux, without Wine or MetaTrader 5:
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements-etoro.txt
+cp .env.example .env  # only if you do not already have an .env
+```
+
+In `.env`, set `ETORO_API_KEY` and `ETORO_USER_KEY` to your eToro API and
+user keys, and set `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_PASSWORD`, and
+`ETORO_SFTP_REMOTE_DIR`. The last variable is separate from the MT5
+`SFTP_REMOTE_DIR`; for example, use `/home/fabiosoares/fabiosoares.com/etoro`.
+The exporter loads the repository's `.env`; already-exported environment
+variables take precedence. Keep credentials private and do not commit `.env`.
+
+The SFTP server's host key must already be trusted in your user's SSH
+`known_hosts` file. Verify its fingerprint with the server administrator before
+adding it. The server must support the SFTP `posix-rename@openssh.com`
+extension: the exporter uploads a temporary file and atomically replaces the
+destination. If the extension is unavailable, the export fails rather than
+deleting the existing file.
+
+Add your requested symbols to an eToro watchlist, then supply a comma-separated
+list on the command line or in `ETORO_SYMBOLS`:
+
+```bash
+python etoro_ohlcv_exporter.py --symbols EURUSD,BTC
+# Override the default timeframes if needed:
+python etoro_ohlcv_exporter.py --symbols EURUSD,BTC --timeframes M1,H1
+```
+
+The watchlist request uses eToro's default page size. If a large watchlist is
+truncated and a requested symbol is not found, move it near the beginning of a
+watchlist.
+
+The default timeframes are `M1,M15,H1,D1`; set `ETORO_TIMEFRAMES` or pass
+`--timeframes` to change them. Available timeframes are `M1`, `M5`, `M10`,
+`M15`, `M30`, `H1`, `H4`, `D1`, and `W1`. Each run requests up to 1,000
+candles per symbol/timeframe, the documented maximum for one request. The API
+does not document a date cursor for older candles, so this is not guaranteed
+to backfill all historical data. Run often enough to overlap the previous
+download, especially for M1; a lack of overlap is logged as a possible gap.
+
+Files are named `SYMBOL_TIMEFRAME.parquet`, for example `EURUSD_M1.parquet`.
+They contain UTC `timestamp`, `open`, `high`, `low`, `close`, and `volume`
+columns. Existing data is downloaded and merged by timestamp; newly downloaded
+candles replace overlapping rows, including a still-forming candle. Missing or
+invalid API data and unreadable remote files cause an error rather than
+overwriting existing data. The exporter spaces API requests by at least 2.1
+seconds and retries HTTP 429 responses using `Retry-After` when provided.
+Other applications using the same API key share its quota. Run only one
+exporter at a time for a given remote file to avoid lost updates.
+
+## MT5 requirements
 `MetaTrader5` is a **Windows-only** package. There are two separate Python setups:
 
 | Purpose | Python | Where |

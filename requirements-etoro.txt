@@ -1,0 +1,5 @@
+pandas
+paramiko
+pyarrow
+python-dotenv
+requests
