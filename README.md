@@ -67,7 +67,8 @@ download, especially for M1; a lack of overlap is logged as a possible gap.
 
 Files are named `SYMBOL_TIMEFRAME.parquet`, for example `EURUSD_M1.parquet`.
 They contain UTC `timestamp`, `open`, `high`, `low`, `close`, and `volume`
-columns. Existing data is downloaded and merged by timestamp; newly downloaded
+columns. Volume may be null when eToro does not provide it; missing timestamps
+or prices are rejected. Existing data is downloaded and merged by timestamp; newly downloaded
 candles replace overlapping rows, including a still-forming candle. Missing or
 invalid API data and unreadable remote files cause an error rather than
 overwriting existing data. The exporter spaces API requests by at least 2.1

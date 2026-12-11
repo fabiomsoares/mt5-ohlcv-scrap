@@ -117,6 +117,30 @@ def test_candles_use_latest_1000_and_require_valid_response():
         client.candles(123, "M15")
 
 
+@pytest.mark.parametrize("volume", [None, "absent"])
+def test_missing_volume_is_preserved_in_remote_parquet(volume, caplog):
+    session = mock.Mock()
+    session.get.return_value.status_code = 200
+    candle = {
+        "fromDate": "2026-01-01T00:00:00Z", "open": 1, "high": 2,
+        "low": 1, "close": 2,
+    }
+    if volume != "absent":
+        candle["volume"] = volume
+    session.get.return_value.json.return_value = {
+        "candles": [{"instrumentId": 123, "candles": [candle]}],
+    }
+    frame = exporter.EtoroClient("api", "user", session).candles(123, "M1")
+    assert pd.isna(frame.loc[0, "volume"])
+    assert "without volume" in caplog.text
+    sftp = FakeSFTP()
+    path = "/data/USDJPY_M1.parquet"
+    exporter.merge_remote(sftp, path, frame)
+    exporter.merge_remote(sftp, path, frame)
+    result = pd.read_parquet(io.BytesIO(sftp.files[path]))
+    assert pd.isna(result.loc[0, "volume"])
+
+
 def test_invalid_candle_data_is_rejected():
     with pytest.raises(ValueError, match="Missing OHLCV columns"):
         exporter.normalize_frame(pd.DataFrame([{"timestamp": "2026-01-01T00:00:00Z"}]))
@@ -135,6 +159,41 @@ def test_watchlist_symbol_resolution_and_missing_symbols():
     assert client.resolve_symbols(["BTC", "EURUSD"]) == {"BTC": 123, "EURUSD": 321}
     with pytest.raises(ValueError, match="AAPL"):
         client.resolve_symbols(["AAPL"])
+
+
+def test_watchlist_success_with_partial_exception_resolves_symbols(caplog):
+    client = exporter.EtoroClient("api", "user", mock.Mock())
+    client.get = mock.Mock(return_value={
+        "isSucceeded": True,
+        "exception": {"reason": "PartialFailure", "message": "Some items unavailable"},
+        "watchlists": [
+            {"items": [{"itemId": 123, "market": {"symbolName": "BTC"}}]},
+        ],
+    })
+    assert client.resolve_symbols(["BTC"]) == {"BTC": 123}
+    assert "PartialFailure" in caplog.text
+
+
+@pytest.mark.parametrize("exception", ["None", {"reason": "None"}])
+def test_watchlist_no_exception_sentinel_does_not_warn(exception, caplog):
+    client = exporter.EtoroClient("api", "user", mock.Mock())
+    client.get = mock.Mock(return_value={
+        "isSucceeded": True, "exception": exception,
+        "watchlists": [{"items": [{"itemId": 123, "market": {"symbolName": "BTC"}}]}],
+    })
+    assert client.resolve_symbols(["BTC"]) == {"BTC": 123}
+    assert "partial watchlist issue" not in caplog.text
+
+
+def test_watchlist_unsuccessful_response_reports_reason():
+    client = exporter.EtoroClient("api-secret", "user-secret", mock.Mock())
+    client.get = mock.Mock(return_value={
+        "isSucceeded": False,
+        "exception": {"reason": "RequestFailed", "message": "api-secret"},
+        "watchlists": [],
+    })
+    with pytest.raises(RuntimeError, match=r"RequestFailed.*\[REDACTED\]"):
+        client.resolve_symbols(["BTC"])
 
 
 def test_watchlist_request_matches_reference_without_page_size():

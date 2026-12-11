@@ -83,8 +83,23 @@ class EtoroClient:
 
     def resolve_symbols(self, symbols):
         payload = self.get("/watchlists")
-        if payload.get("isSucceeded") is False or payload.get("exception"):
-            raise RuntimeError("eToro returned an unsuccessful watchlist response")
+        exception = payload.get("exception")
+        details = []
+        if isinstance(exception, dict):
+            details = [str(exception[key]) for key in ("reason", "message") if exception.get(key)]
+        elif exception:
+            details = [str(exception)]
+        detail = ": ".join(details) or "no details provided"
+        for key in (self.api_key, self.user_key):
+            if key:
+                detail = detail.replace(key, "[REDACTED]")
+        if payload.get("isSucceeded") is False:
+            raise RuntimeError(f"eToro returned an unsuccessful watchlist response: {detail[:1000]}")
+        if exception and (
+            detail.strip().lower() != "none"
+            or (isinstance(exception, dict) and exception.get("invalidItems"))
+        ):
+            LOG.warning("eToro reported a partial watchlist issue: %s", detail[:1000])
         if not isinstance(payload.get("watchlists"), list):
             raise ValueError("Invalid eToro watchlist response")
         found = {}
@@ -132,19 +147,32 @@ class EtoroClient:
         if not isinstance(candles, list) or not candles:
             raise ValueError(f"No candles returned for instrument {instrument_id} ({timeframe})")
         frame = pd.DataFrame(candles).rename(columns={"fromDate": "timestamp"})
-        return normalize_frame(frame)
+        frame = normalize_frame(frame)
+        missing_volume = int(frame["volume"].isna().sum())
+        if missing_volume:
+            LOG.warning(
+                "Instrument %s (%s): %s candles without volume; preserving nulls",
+                instrument_id, timeframe, missing_volume,
+            )
+        return frame
 
 
 def normalize_frame(frame):
-    missing = set(COLUMNS) - set(frame.columns)
+    missing = set(COLUMNS[:-1]) - set(frame.columns)
     if missing:
         raise ValueError(f"Missing OHLCV columns: {', '.join(sorted(missing))}")
+    if "volume" not in frame.columns:
+        frame = frame.assign(volume=float("nan"))
     frame = frame[COLUMNS].copy()
     frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="raise")
     for column in COLUMNS[1:]:
         frame[column] = pd.to_numeric(frame[column], errors="raise")
-    if frame.isna().any().any():
-        raise ValueError("OHLCV data contains missing values")
+    missing_values = frame[COLUMNS[:-1]].isna().any()
+    if missing_values.any():
+        raise ValueError(
+            "OHLCV data contains missing values in: "
+            + ", ".join(missing_values[missing_values].index)
+        )
     return frame
 
 
